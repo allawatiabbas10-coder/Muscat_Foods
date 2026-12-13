@@ -1,0 +1,21 @@
+name: Update restaurant directory
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 2 * * 1'
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch OpenStreetMap listings
+        run: |
+          curl --fail --retry 2 --max-time 180 --data-urlencode 'data=[out:json][timeout:120];area["ISO3166-2"="OM-MA"]->.a;(nwr["amenity"~"^(restaurant|fast_food|cafe|food_court|ice_cream)$"](area.a););out center;' https://overpass-api.de/api/interpreter -o new.json
+          python -c 'import json; d=json.load(open("new.json")); assert len(d["elements"])>0 and not d.get("remark")'
+          mv new.json restaurants.json
+          git config user.name 'directory-bot'
+          git config user.email 'directory-bot@users.noreply.github.com'
+          git add restaurants.json
+          git diff --cached --quiet || (git commit -m 'Refresh restaurant directory' && git push)
