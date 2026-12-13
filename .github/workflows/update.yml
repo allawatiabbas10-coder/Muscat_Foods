@@ -1,21 +1,51 @@
 name: Update restaurant directory
+
 on:
   workflow_dispatch:
   schedule:
     - cron: '23 2 * * 1'
+
 permissions:
   contents: write
+
 jobs:
   update:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch OpenStreetMap listings
+
+      - name: Fetch restaurant data
         run: |
-          curl --fail --retry 2 --max-time 180 --data-urlencode 'data=[out:json][timeout:120];area["ISO3166-2"="OM-MA"]->.a;(nwr["amenity"~"^(restaurant|fast_food|cafe|food_court|ice_cream)$"](area.a););out center;' https://overpass-api.de/api/interpreter -o new.json
-          python -c 'import json; d=json.load(open("new.json")); assert len(d["elements"])>0 and not d.get("remark")'
+          QUERY='[out:json][timeout:120];area["ISO3166-2"="OM-MA"]->.a;nwr["amenity"~"^(restaurant|fast_food|cafe|food_court|ice_cream)$"](area.a);out center;'
+
+          SUCCESS=0
+
+          for SERVER in \
+            https://overpass.kumi.systems/api/interpreter \
+            https://overpass-api.de/api/interpreter \
+            https://overpass.private.coffee/api/interpreter
+          do
+            echo "Trying $SERVER"
+
+            if curl -f --max-time 180 --data-urlencode "data=$QUERY" "$SERVER" -o new.json; then
+              if python -c 'import json; d=json.load(open("new.json")); assert d.get("elements") and not d.get("remark"); print("Listings:", len(d["elements"]))'; then
+                SUCCESS=1
+                break
+              fi
+              head -c 1000 new.json
+            fi
+
+            sleep 10
+          done
+
+          if [ "$SUCCESS" -ne 1 ]; then
+            echo "All data sources failed"
+            exit 1
+          fi
+
           mv new.json restaurants.json
-          git config user.name 'directory-bot'
-          git config user.email 'directory-bot@users.noreply.github.com'
+
+          git config user.name "directory-bot"
+          git config user.email "directory-bot@users.noreply.github.com"
           git add restaurants.json
-          git diff --cached --quiet || (git commit -m 'Refresh restaurant directory' && git push)
+          git diff --cached --quiet || (git commit -m "Refresh restaurant directory" && git push)
