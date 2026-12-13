@@ -11,41 +11,67 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch restaurant data
+      - name: Install tools
         run: |
-          QUERY='[out:json][timeout:120];area["ISO3166-2"="OM-MA"]->.a;nwr["amenity"~"^(restaurant|fast_food|cafe|food_court|ice_cream)$"](area.a);out center;'
+          sudo apt-get update
+          sudo apt-get install -y osmium-tool
 
-          SUCCESS=0
+      - name: Download map data
+        run: |
+          curl -fL --retry 3 \
+          https://download.geofabrik.de/asia/gcc-states-latest.osm.pbf \
+          -o gcc.osm.pbf
 
-          for SERVER in \
-            https://overpass.kumi.systems/api/interpreter \
-            https://overpass-api.de/api/interpreter \
-            https://overpass.private.coffee/api/interpreter
-          do
-            echo "Trying $SERVER"
+      - name: Extract Muscat restaurants
+        run: |
+          osmium extract -b 58.0,23.0,59.1,23.85 gcc.osm.pbf -o muscat.osm.pbf
+          osmium tags-filter muscat.osm.pbf nwr/amenity=restaurant,fast_food,cafe,food_court,ice_cream -o food.osm.pbf
+          osmium export food.osm.pbf -o food.geojson
 
-            if curl -f --max-time 180 --data-urlencode "data=$QUERY" "$SERVER" -o new.json; then
-              if python -c 'import json; d=json.load(open("new.json")); assert d.get("elements") and not d.get("remark"); print("Listings:", len(d["elements"]))'; then
-                SUCCESS=1
-                break
-              fi
-              head -c 1000 new.json
-            fi
+          python <<'PY'
+          import json
 
-            sleep 10
-          done
+          data = json.load(open("food.geojson"))
+          elements = []
 
-          if [ "$SUCCESS" -ne 1 ]; then
-            echo "All data sources failed"
-            exit 1
-          fi
+          def points(coords):
+              if not coords:
+                  return []
+              if isinstance(coords[0], (int, float)):
+                  return [coords]
+              return [p for c in coords for p in points(c)]
 
-          mv new.json restaurants.json
+          for f in data["features"]:
+              tags = f.get("properties") or {}
+              if not tags.get("name") and not tags.get("name:en"):
+                  continue
+              geometry = f.get("geometry") or {}
+              coords = points(geometry.get("coordinates", []))
+              if not coords:
+                  continue
+              lon = sum(p[0] for p in coords) / len(coords)
+              lat = sum(p[1] for p in coords) / len(coords)
+              elements.append({
+                  "type": "node",
+                  "id": len(elements) + 1,
+                  "lat": lat,
+                  "lon": lon,
+                  "tags": tags
+              })
 
+          assert elements, "No restaurants found"
+          json.dump({"elements": elements}, open("restaurants.json", "w"), ensure_ascii=False)
+          print("Restaurants found:", len(elements))
+          PY
+
+      - name: Save restaurant directory
+        run: |
           git config user.name "directory-bot"
           git config user.email "directory-bot@users.noreply.github.com"
           git add restaurants.json
-          git diff --cached --quiet || (git commit -m "Refresh restaurant directory" && git push)
+          git diff --cached --quiet || (git commit -m "Update restaurants" && git push)
